@@ -72,7 +72,7 @@ Vorhandene Backups werden bei einem Ordnerwechsel nicht verschoben. Pro abgelauf
 ## Wichtige Hinweise
 
 - Apple bietet **keine offizielle API** für iCloud Drive. Die Integration nutzt die Bibliothek [`pyicloud`](https://github.com/timlaing/pyicloud), die die iCloud-Weboberfläche nachbildet. Apple kann das jederzeit ändern.
-- Die vertrauenswürdige Sitzung läuft nach einiger Zeit ab (typischerweise ca. 2 Monate). Home Assistant zeigt dann unter **Einstellungen → Reparaturen** bzw. bei der Integration „Erneut authentifizieren“ an – Passwort + neuen 2FA-Code eingeben.
+- Apple beendet die Web-Sitzung regelmäßig. Solange die 2FA-Vertrauensstellung gilt, meldet sich die Integration **automatisch mit dem gespeicherten Passwort neu an**. Läuft auch die Vertrauensstellung ab (erfahrungsgemäß nach etwa 1–2 Monaten), musst du Passwort und einen neuen 2FA-Code eingeben: über die Benachrichtigung, den Knopf **„Jetzt neu anmelden“** im Fenster iCloud Backup oder unter *Einstellungen → Geräte & Dienste*.
 - Sitzungs-Cookies werden unter `/config/.storage/icloud_drive_backup/` gespeichert.
 - Ein **app-spezifisches Passwort funktioniert nicht**: Apple akzeptiert diese nur für Protokolle wie CalDAV, CardDAV und IMAP, nicht für die iCloud-Web-Anmeldung, über die iCloud Drive läuft. Es wird das normale Apple-ID-Passwort benötigt (es bleibt lokal in Home Assistant gespeichert).
 

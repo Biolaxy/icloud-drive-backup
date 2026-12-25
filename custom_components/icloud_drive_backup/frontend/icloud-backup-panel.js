@@ -81,6 +81,9 @@ const I18N = {
     checkOk: (n) => `Ordner gefunden und lesbar (${n} Backup${n === 1 ? "" : "s"})`,
     writeOk: "Schreibtest erfolgreich",
     writeFail: "Schreibtest fehlgeschlagen",
+    reauthSetting: "Bei iCloud neu anmelden",
+    reauthSettingHint: "Startet die Anmeldung mit Passwort und 2FA-Code. Hilfreich, wenn Backups wegen der Anmeldung fehlschlagen.",
+    reauthStarted: "Anmeldung gestartet – bitte bei der Integration „Erneut authentifizieren“ wählen",
     links: "Weitere Einstellungen",
     linkBackup: "Backup-Einstellungen von Home Assistant",
     linkBackupHint: "Zeitplan, Aufbewahrung und Speicherorte",
@@ -157,6 +160,9 @@ const I18N = {
     checkOk: (n) => `Folder found and readable (${n} backup${n === 1 ? "" : "s"})`,
     writeOk: "Write test passed",
     writeFail: "Write test failed",
+    reauthSetting: "Sign in to iCloud again",
+    reauthSettingHint: "Starts the sign-in with password and 2FA code. Useful when backups fail because of the sign-in.",
+    reauthStarted: "Sign-in started – choose “Re-authenticate” on the integration",
     links: "More settings",
     linkBackup: "Home Assistant backup settings",
     linkBackupHint: "Schedule, retention and locations",
@@ -465,6 +471,17 @@ class ICloudBackupPanel extends HTMLElement {
     this._render();
   }
 
+  async _startReauth() {
+    try {
+      await this._ws("start_reauth");
+      this._toast(this._t.reauthStarted);
+    } catch (err) {
+      this._banner = { kind: "error", lines: [this._err(err)] };
+      return this._render();
+    }
+    this._navigate(INTEGRATION_URL);
+  }
+
   async _setSidebar(show) {
     try {
       const opts = await this._ws("set_options", { show_panel: show });
@@ -561,6 +578,8 @@ class ICloudBackupPanel extends HTMLElement {
         return this._use();
       case "check":
         return this._check();
+      case "reauth":
+        return this._startReauth();
       case "save-notify":
         return this._saveNotify();
       case "test-notify":
@@ -649,7 +668,7 @@ class ICloudBackupPanel extends HTMLElement {
             <div class="muted">${reauth ? t.reauthText : t.notLoadedText}</div>
             <div class="muted small">${esc(s.account || entry.title)}</div>
           </div>
-          <button class="btn primary" data-act="nav" data-href="${INTEGRATION_URL}">
+          <button class="btn primary" data-act="${reauth ? "reauth" : "nav"}" data-href="${INTEGRATION_URL}">
             <ha-icon icon="mdi:login"></ha-icon>${reauth ? t.reauthButton : t.openIntegration}</button>
         </div>`;
       return;
@@ -666,7 +685,12 @@ class ICloudBackupPanel extends HTMLElement {
           <div class="who"><ha-icon icon="mdi:apple-icloud"></ha-icon><span>${esc(s?.account || entry.title)}</span></div>
           ${pill}
         </div>
-        ${s?.error ? `<div class="muted small">${esc(s.error)}</div>` : ""}
+        ${
+          s?.error
+            ? `<div class="status-error"><span class="muted small">${esc(s.error)}</span>
+                 <button class="btn" data-act="reauth"><ha-icon icon="mdi:login"></ha-icon>${t.reauthButton}</button></div>`
+            : ""
+        }
         <div class="stats">
           <button class="stat link-stat" data-act="show-folder" title="${t.tabs.folders}">
             <span class="label">${t.folder}</span>
@@ -881,6 +905,10 @@ class ICloudBackupPanel extends HTMLElement {
           ? `<div class="banner ${cr.kind}"><div>${cr.title ? `<b>${esc(cr.title)}</b><br>` : ""}${cr.lines.map(esc).join("<br>")}</div></div>`
           : ""
       }
+      <div class="setting">
+        <span class="text"><b>${t.reauthSetting}</b><small>${t.reauthSettingHint}</small></span>
+        <button class="btn" data-act="reauth"><ha-icon icon="mdi:login"></ha-icon>${t.reauthButton}</button>
+      </div>
       <h3>${t.links}</h3>
       <div class="links">
         <a class="linkrow" href="${BACKUP_SETTINGS_URL}" data-act="nav" data-href="${BACKUP_SETTINGS_URL}">
@@ -948,6 +976,7 @@ const STYLE = `
   .status-card .grow { flex: 1; min-width: 220px; display: grid; gap: 4px; }
   .status-title { font-size: 17px; font-weight: 500; }
   .status-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .status-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .who { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
   .who ha-icon { color: var(--primary-color); }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px;

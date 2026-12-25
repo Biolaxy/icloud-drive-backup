@@ -7,6 +7,7 @@ run in the executor (``hass.async_add_executor_job``).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import inspect
 import io
 import json
@@ -72,6 +73,56 @@ class ICloudDriveUnavailableError(ICloudDriveError):
 
 class ICloudDriveConnectionError(ICloudDriveError):
     """iCloud could not be reached."""
+
+
+class ICloudDriveSessionExpiredError(ICloudDriveError):
+    """Apple rejected the web session ("Authentication required", HTTP 421 etc.).
+
+    Usually fixed by signing in again with the stored password; only if Apple
+    also wants a new 2FA code does this become an ICloudDriveAuthError.
+    """
+
+
+# Status codes Apple uses for an expired or invalid web session.
+_SESSION_EXPIRED_CODES = {401, 409, 421, 450}
+
+
+def _is_session_expired(err: BaseException) -> bool:
+    """Return True if a pyicloud error means the web session is no longer valid."""
+    if not isinstance(err, PyiCloudAPIResponseException):
+        return False
+    code = getattr(err, "code", None)
+    try:
+        code = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code = None
+    text = f"{getattr(err, 'reason', '')} {err}"
+    return code in _SESSION_EXPIRED_CODES or "Authentication required" in text or (
+        "X-APPLE-WEBAUTH" in text
+    )
+
+
+def _with_relogin(method: Any) -> Any:
+    """Retry a client method once after silently signing in again.
+
+    Apple ends the web session from time to time. As long as the trusted
+    2FA session is still valid, a fresh sign-in with the stored password
+    fixes this without any user interaction.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self: ICloudDriveClient, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return self._call(method, self, *args, **kwargs)  # noqa: SLF001
+        except ICloudDriveSessionExpiredError as err:
+            _LOGGER.info("iCloud web session expired (%s), signing in again", err)
+            self._relogin()  # noqa: SLF001
+            try:
+                return self._call(method, self, *args, **kwargs)  # noqa: SLF001
+            except ICloudDriveSessionExpiredError as err2:
+                raise ICloudDriveAuthError(str(err2)) from err2
+
+    return wrapper
 
 
 class ICloudDriveFolderNotFoundError(ICloudDriveError):
@@ -263,6 +314,18 @@ class ICloudDriveClient:
             self._api.trust_session()
         return valid
 
+    def _relogin(self) -> None:
+        """Sign in again with the stored password (no 2FA if still trusted)."""
+        with self._lock:
+            self._api = None
+            self._folder_node = None
+            self._metadata_cache.clear()
+            self.login()
+            assert self._api is not None
+            if self._api.requires_2fa:
+                raise ICloudDriveAuthError("Two-factor authentication required")
+        _LOGGER.info("Signed in to iCloud again without a new 2FA code")
+
     # ---------------------------------------------------------------- folder
 
     def _drive(self) -> Any:
@@ -287,6 +350,8 @@ class ICloudDriveClient:
         except _UNAVAILABLE_EXCEPTIONS as err:
             raise ICloudDriveUnavailableError(str(err)) from err
         except PyiCloudException as err:
+            if _is_session_expired(err):
+                raise ICloudDriveSessionExpiredError(str(err)) from err
             raise ICloudDriveConnectionError(str(err)) from err
         except OSError as err:
             raise ICloudDriveConnectionError(str(err)) from err
@@ -350,6 +415,7 @@ class ICloudDriveClient:
             node = child
         return node
 
+    @_with_relogin
     def list_subfolders(self, path: str) -> list[str]:
         """Return the names of the folders inside ``path`` ('' = root)."""
         with self._lock:
@@ -358,6 +424,7 @@ class ICloudDriveClient:
         names = [_drive_name(c) for c in children if c.type == "folder"]
         return sorted(names, key=str.casefold)
 
+    @_with_relogin
     def browse(self, path: str) -> dict[str, Any]:
         """Describe a folder: its subfolders and the HA backups inside it.
 
@@ -407,6 +474,7 @@ class ICloudDriveClient:
             "other_files": other_files,
         }
 
+    @_with_relogin
     def folder_tree(self, max_depth: int = 4, max_folders: int = 400) -> dict[str, Any]:
         """Return all folder paths up to ``max_depth`` levels (for searching)."""
         paths: list[str] = []
@@ -430,12 +498,14 @@ class ICloudDriveClient:
         paths.sort(key=str.casefold)
         return {"paths": paths, "truncated": truncated}
 
+    @_with_relogin
     def create_subfolder(self, path: str, name: str) -> None:
         """Create folder ``name`` inside the existing folder ``path``."""
         with self._lock:
             parent = self._call(self._resolve, path, False)
             self._call(self._get_or_create_subfolder, parent, name.strip())
 
+    @_with_relogin
     def check(self, write_test: bool = False) -> FolderCheck:
         """Check that the backup folder exists, is readable and (optionally) writable.
 
@@ -465,10 +535,14 @@ class ICloudDriveClient:
                 result.write_ok = True
         except ICloudDriveFolderNotFoundError:
             result.exists = False
+        except (ICloudDriveSessionExpiredError, ICloudDriveAuthError):
+            # Let the caller sign in again / start re-authentication.
+            raise
         except ICloudDriveError as err:
             result.error = str(err) or type(err).__name__
         return result
 
+    @_with_relogin
     def ensure_folder(self) -> None:
         """Verify that iCloud Drive works and the backup folder exists."""
         with self._lock:
@@ -513,6 +587,7 @@ class ICloudDriveClient:
                 **kwargs,
             )
 
+    @_with_relogin
     def upload_backup(self, local_path: str, base_name: str, metadata: dict[str, Any]) -> None:
         """Upload a backup tar file plus its metadata JSON."""
         size = os.path.getsize(local_path)
@@ -563,6 +638,7 @@ class ICloudDriveClient:
                 result.append(RemoteBackup(meta["backup"], tar_node, node))
             return result
 
+    @_with_relogin
     def list_backups(self) -> list[RemoteBackup]:
         """Return all backups found in the backup folder."""
         return self._call(self._list)
@@ -576,11 +652,13 @@ class ICloudDriveClient:
 
     # ------------------------------------------------------- download/delete
 
+    @_with_relogin
     def open_download(self, item: RemoteBackup) -> Any:
         """Open a streaming download; returns (response, chunk iterator)."""
         response = self._call(item.backup_node.open, stream=True)
         return response, response.iter_content(chunk_size=CHUNK_SIZE)
 
+    @_with_relogin
     def delete_backup(self, item: RemoteBackup) -> None:
         """Move backup and metadata to 'Recently Deleted' in iCloud Drive."""
         with self._lock:

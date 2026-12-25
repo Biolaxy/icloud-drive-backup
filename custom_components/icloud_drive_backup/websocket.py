@@ -48,6 +48,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
         ws_status,
         ws_set_options,
         ws_test_notify,
+        ws_start_reauth,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -361,3 +362,18 @@ async def ws_test_notify(
         },
     )
     connection.send_result(msg["id"], {"sent": True})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): PREFIX + "start_reauth", vol.Required("entry_id"): str}
+)
+@websocket_api.require_admin
+@callback
+def ws_start_reauth(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Start the sign-in flow by hand (also when Apple has not complained yet)."""
+    if (entry := _entry(hass, connection, msg)) is None:
+        return
+    entry.async_start_reauth(hass)
+    connection.send_result(msg["id"], {"started": True})

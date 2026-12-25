@@ -222,6 +222,7 @@ _LABELS = {
         "none": "noch kein Backup in iCloud",
         "missing": "⚠️ **Ordner fehlt** · wird beim nächsten Backup angelegt",
         "error": "❌ **Nicht erreichbar** · {error}",
+        "reauth": "Anmeldung abgelaufen – bitte unter Geräte & Dienste neu anmelden",
     },
     "en": {
         "ok": "✅ **Connected** · {count}",
@@ -230,6 +231,7 @@ _LABELS = {
         "none": "no backup in iCloud yet",
         "missing": "⚠️ **Folder missing** · it will be created on the next backup",
         "error": "❌ **Not reachable** · {error}",
+        "reauth": "sign-in expired – please re-authenticate under Devices & services",
     },
 }
 
@@ -256,7 +258,15 @@ class ICloudDriveOptionsFlow(OptionsFlow):
         )
         if client is None:
             return self.async_abort(reason="not_loaded")
-        check: FolderCheck = await self.hass.async_add_executor_job(client.check, False)
+        try:
+            check: FolderCheck = await self.hass.async_add_executor_job(
+                client.check, False
+            )
+        except ICloudDriveAuthError:
+            self.config_entry.async_start_reauth(self.hass)
+            check = FolderCheck(path=client.folder, error=self._t("reauth"))
+        except ICloudDriveError as err:
+            check = FolderCheck(path=client.folder, error=str(err))
         if check.error:
             status = self._t("error", error=check.error)
         elif not check.exists:
